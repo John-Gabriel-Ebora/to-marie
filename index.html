@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lily bouquet</title>
+<meta name="claude:search" content="An animated 3D bouquet of red and pink lilies with greenery, drawn entirely out of text characters on a canvas. Drag to spin it, scroll or pinch to zoom, and watch the flowers bloom, the wrapping and ribbon arrive, and a short story play out. Looks like ASCII art, in the spirit of the spinning ASCII donut.">
 <style>
   html, body { height: 100%; margin: 0; overflow: hidden; }
   body { height: 100dvh; }   /* dvh follows iOS Safari's collapsing toolbar; the 100% above is the fallback */
@@ -30,7 +31,17 @@
     border-radius: 50%; pointer-events: none; opacity: 0; will-change: opacity, transform;
     background: radial-gradient(closest-side, rgba(255,70,110,.55) 0%, rgba(236,60,130,.32) 38%, rgba(190,40,120,.12) 68%, rgba(190,40,120,0) 100%);
   }
+  /* ending-scene backdrop: a plain solid box behind the canvas, lined up with the scene */
+  #scenebg {
+    position: absolute; left: 30.1%; top: 17.3%; width: 39.6%; height: 39%;
+    pointer-events: none; opacity: 0; background: transparent;
+  }
   #art:active { cursor: grabbing; }
+  #art:focus-visible { outline: 1px dashed #5f7a68; outline-offset: 4px; }
+  #boxHint { position: absolute; left: 0; right: 0; top: 80%; text-align: center; pointer-events: none; font-family: Georgia, "Times New Roman", serif; font-style: italic;
+    font-size: clamp(1.05rem, 3.8vw, 1.45rem); color: #f0dfe3; text-shadow: 0 0 14px rgba(255, 200, 150, .35); animation: hintPulse 2.2s ease-in-out infinite; transition: opacity .7s; }
+  #boxHint.gone { opacity: 0 !important; animation: none; }
+  @keyframes hintPulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
   p { margin: 0; padding: 0 1rem; text-align: center; color: #5f7a68; font-size: 0.8rem; }
   #ask {
     position: fixed; left: 0; right: 0; bottom: 0; padding: 2.5rem 1rem calc(1.2rem + env(safe-area-inset-bottom));
@@ -48,6 +59,8 @@
   #ask .btns { display: flex; gap: 0.7rem; transition: opacity 1s ease; }
   #ask .btns.wait { opacity: 0; pointer-events: none; }
   #ask #askText2, #ask #askText3 { margin: 0; max-width: 30ch; font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-size: clamp(0.95rem, 3.8vw, 1.3rem); line-height: 1.35; color: #e8d6dc; transition: opacity .9s ease; }
+  #ask #askText2 { min-height: 2.7em; }   /* two lines reserved so the text above doesn't jump as lines change */
+  #ask #askText2:empty, #ask #askText3:empty { display: none; }
   #ask button {
     font: inherit; font-size: 0.9rem; letter-spacing: 0.08em; text-transform: lowercase;
     padding: 0.45rem 1.7rem; border-radius: 6px; cursor: pointer;
@@ -55,18 +68,31 @@
   }
   #ask button:hover { background: #cfe8d2; color: #0d130f; transform: translateY(-2px); }
   #ask button:focus-visible { outline: 2px solid #cfe8d2; outline-offset: 3px; }
+  #replay {
+    position: fixed; left: 50%; bottom: calc(1.2rem + env(safe-area-inset-bottom)); z-index: 5;
+    font: inherit; font-size: 0.9rem; letter-spacing: 0.08em; text-transform: lowercase;
+    padding: 0.45rem 1.7rem; border-radius: 6px; cursor: pointer;
+    background: transparent; color: #cfe8d2; border: 1.5px solid #5f8f69;
+    opacity: 0; pointer-events: none; transform: translate(-50%, 12px);
+    transition: opacity 2s ease, transform 2s ease, background .2s, color .2s;
+  }
+  #replay.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+  #replay.show:hover { background: #cfe8d2; color: #0d130f; transform: translate(-50%, -2px); transition: opacity 2s ease, transform .2s, background .2s, color .2s; }
+  #replay:focus-visible { outline: 2px solid #cfe8d2; outline-offset: 3px; }
 </style>
 </head>
 <body>
-  <div id="stage"><div id="halo"></div><div id="rays"></div><div id="rays" class="r2"></div>
-  <canvas id="art" role="img" aria-label="A 3D bouquet of red and pink lilies with greenery in paper wrapping, drawn with text characters, gently swaying"></canvas></div>
+  <div id="stage"><div id="halo"></div><div id="scenebg"></div><div id="rays"></div><div id="rays" class="r2"></div>
+  <canvas id="art" role="img" tabindex="0" aria-label="A 3D bouquet of red and pink lilies with greenery in paper wrapping, drawn with text characters, gently swaying"></canvas><div id="boxHint" class="gone">tap the box to open it</div></div>
   <div id="ask" aria-live="polite">
     <h1 id="askText"></h1>
     <p id="askText2"></p>
     <p id="askText3"></p>
+    <div class="btns wait" id="askBtns2"><button id="yes2" type="button">yes</button><button id="no2" type="button">no</button></div>
     <div class="btns wait" id="askBtns"><button id="yes" type="button">yes</button><button id="no" type="button">no</button></div>
   </div>
-  <p>Drag to spin it any way. Scroll or pinch to zoom. Double-click to bloom again.</p>
+  <p id="hint">Drag to spin it any way. Scroll or pinch to zoom. Double-click to bloom again.</p>
+  <button id="replay" type="button">replay</button>
 
 <script>
 (() => {
@@ -99,6 +125,22 @@
 
   // ---------- camera ----------
   const M = new Float64Array(9), T1 = new Float64Array(9);
+  // ---------- unravel: the bouquet comes apart. XF is a rigid move (rotate, scale, shift) applied to whatever is being drawn.
+  const XF = { on: false, px: 0, py: 0, pz: 0, m: new Float64Array(9), s: 1, tx: 0, ty: 0, tz: 0 };
+  let FITK = 1, RET = 1, UU = -1, UN = 0, textGone = false;   // FITK: relaxes the wrapping clamp as a plant leaves; RET: retracts stems and leaves; UU: seconds since the unravel began (-1 = not yet)
+  const SCAT0 = 1.1, SCAT_DUR = 2.6;                          // scattering starts this long after the ribbon begins to come undone
+  const scatP = sc => UU < 0 ? 0 : ease(clamp((UU - SCAT0 - sc.d) / SCAT_DUR));
+  function xfSet(sc, px, py, pz, e, t) {
+    if (e <= 0) { XF.on = false; return; }
+    const ang = sc.ang * e, c = Math.cos(ang), s = Math.sin(ang), k = 1 - c, ax = sc.ax[0], ay = sc.ax[1], az = sc.ax[2], m = XF.m;
+    m[0] = c + ax * ax * k; m[1] = ax * ay * k - az * s; m[2] = ax * az * k + ay * s;
+    m[3] = ay * ax * k + az * s; m[4] = c + ay * ay * k; m[5] = ay * az * k - ax * s;
+    m[6] = az * ax * k - ay * s; m[7] = az * ay * k + ax * s; m[8] = c + az * az * k;
+    XF.px = px; XF.py = py; XF.pz = pz; XF.s = 1 + (sc.s - 1) * e;
+    XF.tx = (sc.tx - px) * e; XF.tz = (sc.tz - pz) * e;
+    XF.ty = (sc.ty - py) * e + 110 * Math.sin(Math.PI * e) + 8 * e * Math.sin(t * 1.3 + ax * 9);   // a lift on the way out, then a slow bob once it lands
+    XF.on = true;
+  }
   let DIST = 1300, BIAS = 0, FIT = false, SC = 1, TW = 0;   // SC/TW: pop scale and twist applied to whatever is drawn
   const LX = -0.45, LY = 0.60, LZ = -0.66;           // direction toward the light, in view space
   function mul3(A, B, O) {
@@ -115,9 +157,18 @@
   // F is the colour seen from the front face, K from the back face.
   function emit(x, y, z, nx, ny, nz, bb, F, K, ch) {
     if (LILY && (GL > 0 || GR > 0)) { F = tweak(F, TF); K = tweak(K, TK); }
+    else if (WRAPG && GR > 0) { F = tweak(F, TF, 0); K = tweak(K, TK, 0); }   // wrapping: greys out with the flowers, but gets no glow boost
     if (FIT) {
-      const lim = wall[hBin(y) * AB + aBin(x, z)] - 10, rad = Math.hypot(x, z), soft = Math.min(35, lim * 0.4);
+      const lim = wall[hBin(y) * AB + aBin(x, z)] * FITK - 10, rad = Math.hypot(x, z), soft = Math.min(35, lim * 0.4);
       if (rad > lim - soft) { const q = (lim - soft * Math.exp(-(rad - lim + soft) / soft)) / rad; x *= q; z *= q; }
+    }
+    if (XF.on) {
+      const m = XF.m, dx = x - XF.px, dy = y - XF.py, dz = z - XF.pz, k = XF.s;
+      x = XF.px + k * (m[0] * dx + m[1] * dy + m[2] * dz) + XF.tx;
+      y = XF.py + k * (m[3] * dx + m[4] * dy + m[5] * dz) + XF.ty;
+      z = XF.pz + k * (m[6] * dx + m[7] * dy + m[8] * dz) + XF.tz;
+      const n0 = m[0] * nx + m[1] * ny + m[2] * nz, n1 = m[3] * nx + m[4] * ny + m[5] * nz, n2 = m[6] * nx + m[7] * ny + m[8] * nz;
+      nx = n0; ny = n1; nz = n2;
     }
     if (SC !== 1) {
       if (TW) { const c = Math.cos(TW), s = Math.sin(TW), nx0 = x * c - z * s; z = x * s + z * c; x = nx0; }
@@ -154,6 +205,7 @@
     red:   { t: [96, 10, 24],   m: [196, 24, 46],   l: [246, 100, 104], s: [52, 4, 14] },
     pink:  { t: [150, 30, 84],  m: [236, 98, 152],  l: [255, 200, 220], s: [146, 22, 72] },
     deep:  { t: [116, 14, 70],  m: [206, 52, 124],  l: [250, 150, 194], s: [78, 6, 44] },
+    yellow:{ t: [168, 104, 6],  m: [244, 190, 30],  l: [255, 243, 160], s: [130, 76, 4] },
     blush: { t: [196, 80, 116], m: [248, 152, 186], l: [255, 228, 238], s: [190, 48, 100] }
   };
   const THROAT = [104, 136, 56], BUDG = [74, 128, 66], OUTER = [238, 214, 214], OUTG = [118, 150, 86];
@@ -164,12 +216,12 @@
 
   // ---------- lily glow, then fade to black & white ----------
   // GL: extra vibrance/brightness (0..1). GR: how far toward greyscale (0..1). Only blooms and buds are touched; greens stay green.
-  let LILY = false, GL = 0, GR = 0, yesTime = 0;
+  let LILY = false, WRAPG = false, GL = 0, GR = 0, yesTime = 0;
   const YES_GLOW = 6;   // seconds the colour takes to return (with its glow pulse) after "yes"   // yesTime: when "yes" was pressed (0 = not yet)
   const TF = [0, 0, 0], TK = [0, 0, 0];
   const FX0 = 9.6, GLOW_UP = 2.9, GLOW_HOLD = 2.6, GREY_FADE = 3.5, ASK_T = FX0 + GLOW_UP + GLOW_HOLD + GREY_FADE + 0.2;   // FX0: just after the ribbon has tied
-  function tweak(c, o) {
-    const l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2], s = 1 + 0.8 * GL, b = 1 + 0.25 * GL;
+  function tweak(c, o, gl = GL) {
+    const l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2], s = 1 + 0.8 * gl, b = 1 + 0.25 * gl;
     for (let k = 0; k < 3; k++) {
       const v = (l + (c[k] - l) * s) * b;
       o[k] = v + (l * 1.05 - v) * GR;
@@ -179,19 +231,18 @@
 
   // ---------- scene ----------
   const items = [
-    { kind: "f", h: [0, 215, 0],      R: 104, rot: .15, pal: "red",   delay: 1.5, dur: 2.6, amp: 6, ph: .4,  leaves: [] },
+    { kind: "f", h: [0, 215, 0],      R: 104, rot: .15, pal: "yellow",   delay: 1.5, dur: 2.6, amp: 6, ph: .4,  leaves: [] },
     { kind: "f", h: [-150, 150, 70],  R: 118, rot: .55, pal: "pink",  delay: 1.8, dur: 2.6, amp: 9, ph: 1.7, leaves: [{ p: .5, az: .3, L: 165 }] },
     { kind: "f", h: [145, 155, -55],  R: 118, rot: -.3, pal: "deep",  delay: 2.1, dur: 2.6, amp: 9, ph: 2.9, leaves: [{ p: .45, az: -.4, L: 170 }] },
-    { kind: "f", h: [-65, 95, -150],  R: 125, rot: .9,  pal: "red",   delay: 2.4, dur: 2.6, amp: 7, ph: 3.6, leaves: [{ p: .4, az: .5, L: 150 }, { p: .6, az: -.7, L: 130 }] },
+    { kind: "f", h: [-65, 95, -150],  R: 125, rot: .9,  pal: "yellow",   delay: 2.4, dur: 2.6, amp: 7, ph: 3.6, leaves: [{ p: .4, az: .5, L: 150 }, { p: .6, az: -.7, L: 130 }] },
     { kind: "f", h: [80, 90, 150],    R: 125, rot: .2,  pal: "blush", delay: 2.7, dur: 2.6, amp: 7, ph: 4.8, leaves: [{ p: .38, az: -.3, L: 150 }, { p: .58, az: .8, L: 130 }] },
     { kind: "f", h: [-190, 40, -20],  R: 105, rot: 1.3, pal: "deep",  delay: 3.0, dur: 2.6, amp: 7, ph: 6.0, leaves: [{ p: .55, az: 0, L: 140 }] },
     { kind: "f", h: [60, 175, 95],    R: 98,  rot: .8,  pal: "pink",  delay: 2.0, dur: 2.6, amp: 7, ph: 2.1, leaves: [] },
     { kind: "f", h: [-95, 190, -80],  R: 96,  rot: .05, pal: "blush", delay: 2.3, dur: 2.6, amp: 7, ph: 5.1, leaves: [] },
-    { kind: "f", h: [190, 55, 60],    R: 96,  rot: 1.0, pal: "red",   delay: 2.8, dur: 2.6, amp: 7, ph: .7,  leaves: [] },
+    { kind: "f", h: [190, 55, 60],    R: 96,  rot: 1.0, pal: "yellow",   delay: 2.8, dur: 2.6, amp: 7, ph: .7,  leaves: [] },
     { kind: "f", h: [-130, 45, -135], R: 98,  rot: .4,  pal: "pink",  delay: 3.1, dur: 2.6, amp: 7, ph: 3.1, leaves: [] },
     { kind: "f", h: [20, 50, -185],   R: 98,  rot: .7,  pal: "deep",  delay: 3.2, dur: 2.6, amp: 7, ph: 1.2, leaves: [] },
     { kind: "b", h: [-110, 25, 150],  len: 115, pal: "pink", delay: 1.4, amp: 5, ph: 5.5, leaves: [] },
-    { kind: "b", h: [185, 35, -115],  len: 110, pal: "red",  delay: 1.4, amp: 5, ph: .9,  leaves: [] },
     { kind: "b", h: [-75, 240, -90],  len: 95,  pal: "pink", delay: 1.4, amp: 4, ph: 2.2, leaves: [] }
   ];
   for (let i = 0; i < 24; i++) {          // filler greenery: eucalyptus, fern and ruscus sprigs
@@ -201,6 +252,11 @@
   for (let i = 0; i < 18; i++) {          // baby's breath
     const ang = i * 2.399 + 1.7, rad = 80 + 150 * hash(i, 31), y = 90 + 150 * hash(i, 32);
     items.push({ kind: "s", type: 3, h: [Math.cos(ang) * rad, y, Math.sin(ang) * rad], sr: 1.6, amp: 7, ph: i * 2.3, leaves: [] });
+  }
+  for (let i = 0; i < 24; i++) {          // lavender: tall spikes of tiny purple florets, some in the middle, most leaning out from the sides, front and back
+    const out = i >= 8, ang = i * 2.399 + 0.9;
+    const rad = out ? 170 + 95 * hash(i, 51) : 55 + 100 * hash(i, 51), y = out ? 30 + 150 * hash(i, 52) : 150 + 110 * hash(i, 52);
+    items.push({ kind: "s", type: 4, blue: i % 2 === 0, long: out ? 1.15 : 1, h: [Math.cos(ang) * rad, y, Math.sin(ang) * rad], sr: 1.7, amp: 8, ph: i * 1.9, leaves: [] });
   }
   items.forEach(it => { it.h[0] *= 0.82; it.h[2] *= 0.82; });
   items.forEach(it => { it.h[1] -= 35; });   // how high the blooms sit above the wrapping
@@ -213,6 +269,12 @@
 
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const norm = a => { const m = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / m, a[1] / m, a[2] / m]; };
+  // Where each piece ends up when the bouquet comes apart: a random spot across the screen, a random tumble, and a random start delay.
+  function mkSc(id, kx = 400, ky0 = -250, ky1 = 380, sc = 1, tzc = -60, tzs = 200) {   // tzc/tzs: depth (negative z is toward the viewer, so flowers land in front of the paper)
+    return { d: 1.3 * hash(id, 4), ax: norm([hash(id, 1) - .5, hash(id, 2) - .5, hash(id, 3) - .5]), ang: (hash(id, 5) - .5) * 8, s: sc,
+      tx: (hash(id, 6) - .5) * 2 * kx, ty: ky0 + (ky1 - ky0) * hash(id, 7), tz: tzc + (hash(id, 8) - .5) * tzs };
+  }
+  items.forEach((it, i) => { it.sc = mkSc(200 + i); });
 
   function updateStem(it, t) {
     const s1 = Math.sin(t * 0.9 + it.ph), s2 = Math.sin(t * 0.7 + it.ph * 1.3), s3 = Math.cos(t * 0.8 + it.ph * 0.7);
@@ -230,6 +292,7 @@
   }
 
   function stem(it, grow) {
+    if (grow < 0.02) return;
     const rad = it.sr || 4.5, n = it.sr ? 60 : 90;
     let prev = bez(it, 0);
     for (let i = 1; i <= n; i++) {
@@ -270,15 +333,15 @@
   }
 
   function leaf(it, lf, t) {
-    const p = it.pr + lf.f * (0.9 - it.pr), grow = ease(clamp((t - 0.5 - p * 1.2) / 1.6)); if (grow <= 0) return;
+    const p = it.pr + lf.f * (0.9 - it.pr), grow = ease(clamp((t - 0.5 - p * 1.2) / 1.6)); if (grow <= 0 || RET <= 0) return;
     const A = bez(it, p), om = Math.hypot(A[0], A[2]) || 1, ox = A[0] / om, oz = A[2] / om;
     const an = lf.az + 0.08 * Math.sin(t * 0.9 + it.ph), ca = Math.cos(an), sa = Math.sin(an);
     const d = norm([(ox * ca - oz * sa) * 0.85, 0.5, (ox * sa + oz * ca) * 0.85]);
-    frameBlade(A, d, lf.L * grow, lf.L * grow * 0.11, 34, 13, LEAF_D, LEAF_L, 0.35);
+    frameBlade(A, d, lf.L * grow * RET, lf.L * grow * RET * 0.11, 34, 13, LEAF_D, LEAF_L, 0.35);
   }
 
   // long lily leaves fanning out of the top of the wrapping
-  const fan = Array.from({ length: 18 }, (_, i) => ({ az: i * 0.349 + 0.2, L: 150 + 60 * hash(i, 41), up: 0.45 + 0.4 * hash(i, 42), ph: i * 1.3 }));
+  const fan = Array.from({ length: 18 }, (_, i) => ({ az: i * 0.349 + 0.2, L: 150 + 60 * hash(i, 41), up: 0.45 + 0.4 * hash(i, 42), ph: i * 1.3, sc: mkSc(400 + i, 440, -200, 400, 1, 40, 200) }));
   function fanLeaf(lf, t) {
     const grow = ease(clamp((t - 0.3 - lf.az * 0.12) / 1.8)); if (grow <= 0) return;
     const an = lf.az + 0.05 * Math.sin(t * 0.8 + lf.ph), ca = Math.cos(an), sa = Math.sin(an);
@@ -287,7 +350,22 @@
   }
 
   const BREATH = [255, 248, 240];
+  const LAV_B = [[84, 44, 176], [176, 138, 250]], LAV_P = [[112, 56, 164], [214, 160, 240]];   // two shades of purple: violet and orchid
+  function lavender(it, t) {
+    const g = ease(clamp((t - 1.6) / 1.8)); if (g <= 0) return;
+    const k = it.cur, a = k.a, u = k.u, v = k.v, LL = 96 * (it.long || 1) * g, pal = it.blue ? LAV_B : LAV_P, N = 30;
+    for (let n = 0; n < N; n++) {
+      const s = n / (N - 1), rad = 1.5 + 6 * (1 - 0.6 * s) * (0.35 + 0.65 * Math.min(1, s * 4)), al = s * LL - 16;
+      for (let j = 0; j < 5; j++) {
+        const an = n * 1.9 + j * 1.2566, ca = Math.cos(an), sa = Math.sin(an), r = hash(it.seed + n, j + 7);
+        const ox = u[0] * ca + v[0] * sa, oy = u[1] * ca + v[1] * sa, oz = u[2] * ca + v[2] * sa;
+        mixInto(CF, pal[0], pal[1], clamp(0.2 + 0.65 * s + 0.35 * (r - 0.5)));
+        emit(k.hx + a[0] * al + ox * rad, k.hy + a[1] * al + oy * rad, k.hz + a[2] * al + oz * rad, ox, oy, oz, 0.12, CF, CF, (n + j) % 3 ? "o" : "*");
+      }
+    }
+  }
   function sprigLeaves(it, t) {
+    if (it.type === 4) { lavender(it, t); return; }
     if (it.type === 3) {
       const g = ease(clamp((t - 2) / 1.5)); if (g <= 0) return;
       const k = it.cur;
@@ -297,6 +375,7 @@
       }
       return;
     }
+    if (RET <= 0) return;
     const T = it.type, nodes = T === 1 ? 20 : 12, p0 = it.pr;
     for (let n = 0; n < nodes; n++) {
       const p = p0 + (1 - p0) * (n + 0.5) / nodes;
@@ -304,7 +383,7 @@
       const A = bez(it, p), B = bez(it, Math.min(1, p + 0.02));
       const tg = norm([B[0] - A[0], B[1] - A[1], B[2] - A[2]]);
       const e1 = norm(cross(Math.abs(tg[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], tg)), e2 = cross(tg, e1);
-      const an = n * 2.4 + it.seed, ca = Math.cos(an), sa = Math.sin(an), tp = (1.1 - 0.5 * (n / nodes)) * grow;
+      const an = n * 2.4 + it.seed, ca = Math.cos(an), sa = Math.sin(an), tp = (1.1 - 0.5 * (n / nodes)) * grow * RET;
       const out = [e1[0] * ca + e2[0] * sa, e1[1] * ca + e2[1] * sa, e1[2] * ca + e2[2] * sa];
       const dirs = T === 1 ? [out, [-out[0], -out[1], -out[2]]] : [out];
       for (const o of dirs) {
@@ -399,7 +478,7 @@
   }
 
   // 3D Korean layered wrap: separate pointed sheets overlapping around the stems, tall at the back, folded low in front.
-  const EDGE = [150, 130, 186], BLUSH = [250, 226, 234], CREAM = [253, 238, 242], PETAL = [247, 216, 228], TISSUE = [255, 250, 247];   // light pink wrap
+  const EDGE = [150, 130, 186], BLUSH = [168, 22, 44], CREAM = [198, 32, 54], PETAL = [220, 58, 76], TISSUE = [255, 206, 210];   // red wrap, with a pale rose tissue collar
   const Y0 = -292, BACK = 1.5708, FRONT = -1.5708;
   // each sheet is a flat piece of paper with four corners [x, y, z]; the first and last sit near the neck
   const sheets = [
@@ -449,9 +528,10 @@
       }
     }
 
-  const SHADOW = [238, 186, 204];
+  const SHADOW = [112, 8, 28];
   // Order the sheets arrive in during the intro (indices into `sheets`): inner layers first, outer folds last.
   const ARRIVE = [15, 16, 5, 12, 10, 11, 13, 14, 3, 4, 0, 1, 2, 8, 9, 6, 7];
+  const sheetSc = sheets.map((_, i) => mkSc(500 + i, 360, -240, 330, 0.5, 100, 140)), tissueSc = mkSc(700, 300, -200, 300, 0.5, 140, 100);
   const TISSUE_T0 = 0.5, SHEET_T0 = 1.1, SHEET_STEP = 0.18, SHEET_POP = 0.7;   // tissue first, then the sheets
   const RIBBON_T0 = SHEET_T0 + ARRIVE.length * SHEET_STEP + 0.4;                // ribbon only after the last sheet has landed
   function wrap(tb) {
@@ -460,6 +540,7 @@
       si++;
       const idx = si - 1, wp = clamp((tb - SHEET_T0 - ARRIVE.indexOf(idx) * SHEET_STEP) / SHEET_POP);
       if (wp <= 0) continue;
+      { const pv = sheetPoint(A, B, C2, D, 0.5, 0.5); xfSet(sheetSc[idx], pv[0], pv[1], pv[2], scatP(sheetSc[idx]), tb); }
       SC = 0.03 + 0.97 * back(wp); TW = (1 - wp) * (idx & 1 ? 1.1 : -1.1);
       const point = (u, v) => sheetPoint(A, B, C2, D, u, v);
       const len = (P, Q) => Math.hypot(Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]);
@@ -478,8 +559,10 @@
     // Soft white tissue collar, nestled inside the cream wrapping. Its radius is clamped to the
     // paper wall at every height (minus a gap) so it never pokes through, and BIAS makes it lose
     // depth ties against the paper so the two never flicker/z-fight where they come close.
+    XF.on = false;
     const tw = clamp((tb - TISSUE_T0) / 0.8);
     if (tw <= 0) { SC = 1; TW = 0; return; }
+    xfSet(tissueSc, 0, -100, 0, scatP(tissueSc), tb);
     SC = 0.03 + 0.97 * back(tw); TW = (1 - tw) * 0.9;
     const GAP = 8;
     BIAS = 7;
@@ -493,7 +576,7 @@
         paper(c * rr, y, d * rr, [c * .5, .8, d * .5], TISSUE, i > 42 ? 0.25 : 0.1, 1.1);
       }
     }
-    BIAS = 0; SC = 1; TW = 0;
+    BIAS = 0; SC = 1; TW = 0; XF.on = false;
   }
   // Paper radius at this height and angle; if there's no paper this high, use the rim just below it.
   function wallLimit(y, c, d) {
@@ -503,7 +586,7 @@
   }
 
   // ---------- ribbon (real 3D: every piece is a curved satin surface with its own normals) ----------
-  const SATIN = [206, 134, 138], SATIN_L = [250, 208, 206];
+  const SATIN = [222, 190, 140], SATIN_L = [255, 243, 214];   // cream-gold ribbon so it stands out on the red paper
   const RY = -200, RZ = -134;                           // height of the band; depth of the bow in front of it
   const sheen = (u, c) => 0.1 + 0.7 * Math.max(0, 1 - c * c * 1.5);
   // Sample a parametric surface surf(u, c) (u along the ribbon, c across it, -1..1) and light it from its true normal.
@@ -545,7 +628,32 @@
               RZ - 8 - 8 * Math.sin(u * 4 + side) + Math.sin(psi) * w];
     };
   }
+  const scaledSurf = (surf, k) => (u, c) => { const P = surf(u, c); return [P[0] * k, RY + (P[1] - RY) * k, RZ + (P[2] - RZ) * k]; };
+  const bandPull = p => (u, c) => { const a = u * 6.2832, r = 104 + 3 * (1 - c * c) + 40 * p * (0.7 + 0.3 * Math.sin(a * 3)); return [Math.cos(a) * r, RY + c * 11 - 14 * p * Math.sin(a * 2), Math.sin(a) * r]; };
+  function tailPull(side, t, p) {
+    return (u, c) => {
+      const psi = 0.8 * Math.sin(u * 5 + side * 1.3), sway = side * u * 6 * Math.sin(t * 1.2 + side * 1.7), w = 9 * c;
+      return [side * (8 + u * 55 * (1 + 2.4 * p)) + side * 9 * Math.sin(u * 5.5) + sway + Math.cos(psi) * w,
+              RY - u * 175 * (1 + 1.2 * p) - Math.abs(c) * 10 * smooth(0.85, 1, u),
+              RZ - 8 - 8 * Math.sin(u * 4 + side) + Math.sin(psi) * w];
+    };
+  }
+  const ribbonSc = { d: 0, ax: [0.2, 0.1, 0.97], ang: 1.7, s: 1, tx: 110, ty: -560, tz: 60 };
   function ribbon(t) {
+    if (UU >= 0) {                                   // pulled open: the bow and knot let go, the tails stretch, the band slackens, then it all slips away
+      const pull = smooth(0, 1.4, UU), fall = ease(clamp((UU - 1.3) / 2.2)), kk = 1 - pull;
+      if (fall >= 1) return;
+      xfSet(ribbonSc, 0, RY, RZ, fall, t);
+      BIAS = -22;
+      strip(180, 6, bandPull(pull), sheen);
+      if (kk > 0.05) {
+        strip(16, 30, scaledSurf(knotSurf, kk), (u, c) => 0.25 + 0.6 * Math.max(0, Math.cos(c * 3.1416 - 0.8) * Math.sin(u * 3.1416)));
+        for (const side of [-1, 1]) { strip(90, 7, scaledSurf(loopSurf(side, 1, 10), kk), sheen); strip(64, 5, scaledSurf(loopSurf(side, 0.62, 7), kk), sheen); }
+      }
+      for (const side of [-1, 1]) strip(64, 7, tailPull(side, t, pull), sheen);
+      BIAS = 0; XF.on = false;
+      return;
+    }
     BIAS = -22;                              // sit just proud of the paper so it never sinks into a fold
     strip(180, 6, bandSurf, sheen);
     strip(16, 30, knotSurf, (u, c) => 0.25 + 0.6 * Math.max(0, Math.cos(c * 3.1416 - 0.8) * Math.sin(u * 3.1416)));
@@ -570,27 +678,290 @@
     }
   }
 
+// ---------- after the bouquet scatters and fades: a small ASCII scene. No background, just a ground line, a chibi man and a tree. ----------
+  // ---------- the ending scene: real pixel art, drawn with "#" characters ----------
+  // The man is the character reference (21 x 30 pixels): the side view walks, the front view stands. Everything else is drawn at the same pixel size.
+  const SP = 4.2, SOX = 239, SGY = 447;                      // size of one art pixel, screen x of art x = 0, screen y of the ground line
+  const GX0 = -20, GX1 = 106;                                // the ground line, in art pixels
+  const rgb = c => "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+  const MAN_PAL = { a: [73, 77, 126],b: [139, 109, 156],c: [198, 159, 165],d: [242, 211, 171],e: [255, 167, 165],f: [39, 39, 68],g: [255, 231, 214],h: [25, 22, 28],i: [251, 185, 212],j: [251, 245, 239],k: [227, 204, 204] };
+  const ART_SIDE = ["..........a..........", ".........abaaa.a.....", "...a..aaabbbbbaba....", "..abaabbbbbbbbbbbaaa.", "..acdbbbbbbbbbbbbbdca", "...accbbcbbbbbcbbcca.", "..accdcccbcccbcccdba.", ".accbccddcdddcddccbba", ".acbcccccccccccccccba", ".acbccbcccbcccbcccca.", "abbbcbbcccbccbebcca..", "abbbbbcccbbcbfgebca..", "ababbbcbbbbbeagghb...", ".a.bbbbbbbbbgbggh....", "...babbbbbabiiggh....", "...a.ababaabgggh.....", "......a.acabhhh......", "........hffac........", ".......hjfffch.......", ".......hjffbch.......", ".......hjffbch.......", ".......hjhfbcgh......", ".......hgghfbgh......", ".......heghhhh.......", "........hhhfh........", "........hfhfh........", "........hfhfh........", "........hfhfh........", "........hfhch........", "........hch.........."];
+  const ART_FRONT = [".........a...........", "........abaaa..a.....", "..a..aaabbbbbaaba....", ".abaabbbbbbbbbbbaaa..", ".acdbbbbbbbbbbbbbdca.", "..aacbbcbbbbbcbbcaa..", ".aabdcccbcccbcccdcaa.", "acbcccddcdddcddbccbba", ".acccbccbcccbccbccca.", ".acccbccbcccbbcbccca.", "accccbcbebcbeebbbccca", "acccbbbfebcbgfebbccca", "acabbbeagebegagbbbaca", ".a.abbgbggeggbgbba.a.", "....abiigggggiiba....", "....abhggggggghba....", ".....a.hhckchh.a.....", ".......hjfcfjh.......", "......hjjcccjjh......", "......hjfcccfjh......", ".....hjjfcccfjjh.....", ".....hjffcccffjh.....", "....hggfffcfffggh....", "....hgehhhhhhhegh....", ".....hhhffhffhhh.....", ".......hffhffh.......", ".......hffhffh.......", "........hfhfh........", "........hfhfh........", "........hchch........"];
+  const ART_FRONT2 = ART_FRONT.map((row, j) => j >= 17 ? row.replace(/c/g, "q") : row);       // q = the shirt, so it can be coloured apart from the hair
+  // the man: black hair with faint brown highlights, a green outfit
+  Object.assign(MAN_PAL, { a: [20, 18, 26], b: [44, 40, 50], c: [64, 46, 38], d: [112, 80, 54], f: [34, 88, 58], q: [88, 166, 100], j: [176, 224, 158], x: [255, 255, 255], r: [255, 120, 140] });
+  const palStr = o => { const r = {}; for (const k in o) r[k] = rgb(o[k]); return r; };
+  // the girl: straight black hair, a red outfit
+  const GIRL_PAL = Object.assign({}, MAN_PAL, { a: [16, 14, 20], b: [36, 32, 40], c: [58, 50, 60], d: [92, 84, 100], f: [128, 30, 44], q: [204, 58, 66], j: [236, 138, 134], s: [200, 40, 54], w: [255, 214, 214] });
+  const PALS = { man: palStr(MAN_PAL), girl: palStr(GIRL_PAL) };
+  const toGrid = rows => rows.map(r => r.split(""));
+  const fromGrid = g => g.map(r => r.join(""));
+  const setP = (g, x, y, ch) => { if (g[y] && x >= 0 && x < g[y].length) g[y][x] = ch; };
+  const padRow = (w, c0, ch) => { let r = ".".repeat(c0) + "h" + ch.repeat(w - 2) + "h"; return r + ".".repeat(Math.max(0, 21 - r.length)); };
+  // walking: the legs of the side view spread apart, row by row
+  const spreadLegs = (rows, from) => {
+    const g = toGrid(rows);
+    for (let j = from; j < g.length; j++) {
+      const sh = Math.min(2, j - from + 1), row = rows[j], out = ".".repeat(21).split("");
+      for (let i = 0; i < 21; i++) {
+        if (row[i] === ".") continue;
+        const ni = i <= 9 ? i - sh : i >= 11 ? i + sh : i;
+        if (ni >= 0 && ni < 21) out[ni] = row[i];
+      }
+      g[j] = out;
+    }
+    return fromGrid(g);
+  };
+  // the girl is the same sprite with a bow and a skirt (and different colours)
+  const girlify = (rows, kind) => {
+    const g = toGrid(rows);
+    if (kind === "front") {
+      g[0] = ".".repeat(21).split("");                                              // smooth, straight hair instead of spikes
+      g[1] = (".".repeat(6) + "a".repeat(9) + ".".repeat(6)).split("");
+      g[2] = (".".repeat(4) + "aa" + "b".repeat(9) + "aa" + ".".repeat(4)).split("");
+      g[3] = (".".repeat(2) + "a" + "b".repeat(15) + "a" + ".".repeat(2)).split("");
+      for (let y = 14; y <= 20; y++) { setP(g, 1, y, "a"); setP(g, 2, y, "b"); setP(g, 3, y, "b"); setP(g, 19, y, "a"); setP(g, 18, y, "b"); setP(g, 17, y, "b"); }   // shoulder-length sides
+      [2, 3, 17, 18].forEach(x => setP(g, x, 21, "a"));
+      [[14, 1], [15, 1], [16, 1], [14, 2], [16, 2]].forEach(([x, y]) => setP(g, x, y, "w")); setP(g, 15, 2, "i");
+      g[24] = padRow(15, 3, "s").split(""); g[25] = padRow(13, 4, "s").split("");
+    } else {
+      g[0] = ".".repeat(21).split(""); g[1] = (".".repeat(9) + "abaaa" + ".".repeat(7)).split("");
+      [[12, 1], [13, 1], [14, 1], [12, 2], [14, 2]].forEach(([x, y]) => setP(g, x, y, "w")); setP(g, 13, 2, "i");
+      g[24] = padRow(9, 6, "s").split(""); g[25] = padRow(7, 7, "s").split("");
+    }
+    return fromGrid(g);
+  };
+  const raiseArm = (rows, alt) => {                         // front view with the right arm held up beside the head
+    const g = toGrid(rows);
+    for (let j = 17; j <= 23; j++) for (let i = 14; i <= 17; i++) g[j][i] = ".";
+    for (let x = 14; x <= 17; x++) { setP(g, x, 16, "h"); setP(g, x, 17, "j"); setP(g, x, 18, "h"); }
+    for (let y = 12; y <= 17; y++) { setP(g, 17, y, "h"); setP(g, 18, y, "j"); setP(g, 19, y, "j"); setP(g, 20, y, "h"); }
+    const hx = alt ? 1 : 0;
+    [[18 + hx, 10], [19 + hx, 10], [18 + hx, 11], [19 + hx, 11]].forEach(([x, y]) => setP(g, x, y, "g")); setP(g, 17 + hx, 10, "h"); setP(g, 20 + hx, 10, "h"); setP(g, 18 + hx, 9, "h"); setP(g, 19 + hx, 9, "h");
+    return fromGrid(g);
+  };
+  const crouchRows = rows => rows.slice(0, 25).concat(rows.slice(28));     // legs folded: three rows shorter
+  // facial expressions, as small pixel edits: [x, y, colour] (coordinates for the sprite facing right, or the front view)
+  const mirror = rows => rows.map(r => r.split("").reverse().join(""));
+  const edit = (rows, list) => { const g = toGrid(rows); list.forEach(([x, y, c]) => setP(g, x, y, c)); return fromGrid(g); };
+  const SHOCK_SIDE = [[13, 10, "a"], [13, 11, "a"], [13, 12, "a"], [14, 11, "x"], [14, 12, "x"], [14, 13, "h"], [15, 13, "h"], [14, 14, "h"], [15, 14, "h"]];   // wide eyes, open mouth
+  const SMILE_SIDE = [[13, 11, "g"], [13, 12, "a"], [14, 12, "a"], [12, 13, "r"], [12, 14, "r"], [13, 14, "r"], [14, 14, "r"]];   // rosy cheeks only                                                                                                    // a little smile
+  const SMILE_EYES_FRONT = [[7, 11, "g"], [13, 11, "g"], [8, 12, "a"], [12, 12, "a"], [6, 13, "r"], [6, 14, "r"], [7, 14, "r"], [14, 13, "r"], [13, 14, "r"], [14, 14, "r"]];     // closed eyes (a short dark line each) and rosy cheeks
+  const SPR = {};
+  [["man", ART_SIDE, ART_FRONT2, r => r], ["girl", girlify(ART_SIDE, "side"), girlify(ART_FRONT2, "front"), r => r]].forEach(([who, sd, fr]) => {
+    const from = who === "girl" ? 26 : 25;
+    SPR[who] = { walkA: sd, walkB: spreadLegs(sd, from), crouch: crouchRows(sd), stand: fr, up0: raiseArm(fr, false), up1: raiseArm(fr, true) };
+    if (who === "man") Object.assign(SPR[who], { look: mirror(sd), shock: mirror(edit(sd, SHOCK_SIDE)), lookSmile: mirror(edit(sd, SMILE_SIDE)) });                 // facing the girl (to his left)
+    else Object.assign(SPR[who], { closedSmile: edit(fr, SMILE_EYES_FRONT), lookSmile: edit(sd, SMILE_SIDE) });                                                // facing him (to her right)
+  });
+  // The tree: four tiers of branches with the light on the right, and a trunk. It has no star: that is what the story needs.
+  const TREE_PAL = { o: "rgb(26,82,50)", d: "rgb(42,120,68)", m: "rgb(62,158,90)", l: "rgb(104,206,128)", t: "rgb(128,88,56)", u: "rgb(84,56,40)", y: "rgb(255,214,90)", v: "rgb(255,244,186)", n: "rgb(214,150,40)" };
+  const TRW = 31, TREE = (() => {
+    const rows = [], S0 = [3, 9, 15, 21], E0 = [13, 19, 25, 31], N = 10;
+    for (let t = 0; t < 4; t++) for (let r = 0; r < N; r++) {
+      let w = S0[t] + Math.round((E0[t] - S0[t]) * r / (N - 1)); if (w % 2 === 0) w++;
+      const pad = (TRW - w) / 2; let row = ".".repeat(pad);
+      for (let x = 0; x < w; x++) row += (x === 0 || x === w - 1 || r === 0) ? "o" : (r === N - 1 ? "d" : x < w * 0.3 ? "d" : x > w * 0.68 ? "l" : "m");
+      rows.push(row + ".".repeat(pad));
+    }
+    for (let i = 0; i < 5; i++) rows.push(".".repeat(13) + "u" + "t".repeat(3) + "u" + ".".repeat(13));
+    return rows;
+  })();
+  const STAR = [".....n.....", ".....y.....", "....nyn....", "...nyyyn...", "nnnyyvyynnn", ".nyyyvyyyn.", "..nyyyyyn..", "..nyyyyyn..", ".nyyn.nyyn.", ".nyn...nyn.", "..n.....n.."];
+  const ORN = (() => {                                       // where the lights hang, picked once
+    const out = [];
+    for (let i = 0; i < 30; i++) {
+      const row = 5 + Math.floor(hash(i, 91) * 36), body = TREE[row].replace(/\./g, ""), w = body.length, c0 = TREE[row].indexOf("o");
+      if (w < 9) continue;
+      out.push([c0 + 3 + Math.floor(hash(i, 92) * (w - 7)), row, i % 3]);
+    }
+    return out;
+  })();
+  const ORN_COL = [[236, 74, 96], [255, 214, 90], [251, 185, 212]];
+  const SPARK = "rgb(255,244,186)", GOLD = "rgb(255,214,90)", WHITE_PX = "rgb(240,240,240)";
+  function sceneAscii(ts) {
+    ctx.clearRect(0, 0, PW, PH);
+    ctx.font = "700 " + (SP * 1.6) + "px ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace";
+    let cur = "";
+    const put = (x, y, col) => {                             // one art pixel is one "#"
+      if (x < GX0 || x > GX1) return;
+      if (col !== cur) { ctx.fillStyle = col; cur = col; }
+      ctx.fillText("#", SOX + (x + 0.5) * SP, SGY + (y + 0.5) * SP);
+    };
+    const draw = (rows, pal, x, y) => { for (let j = 0; j < rows.length; j++) { const row = rows[j]; for (let i = 0; i < row.length; i++) if (row[i] !== ".") put(x + i, y + j, pal[row[i]]); } };
+    for (let x = GX0; x <= GX1; x++) put(x, 0, WHITE_PX);    // the ground
+    const ease2 = q => 1 - (1 - q) * (1 - q), hop = list => list.some(t => ts > t && ts < t + 0.25) ? 2 : 0;
+    const T_NOTICE = 8.6, T_GIRL = 11, T_ARR = 14, T_SMILE = 15.4, T_SHOW = 17.2, T_LIFT = 18.8, T_DONE = 20.6, T_LOOK = 22.2, T_HEART = 23.4;
+    // after she arrives he looks at her and is shocked, she smiles with her eyes closed, then holds the star up; once it is placed they look at each other, smile, and a heart appears
+    // the man walks in with the tree, sets it down, steps back and stares
+    const p = clamp(ts / 4.2), walking = ts < 4.2 || (ts > 6.2 && ts < 7.6);
+    const mx = Math.floor(-22 + 52 * ease2(p) - 3 * smooth(6.2, 7.6, ts));
+    const crouch = ts > 4.25 && ts < 5.6, lift = Math.round(5 * (1 - smooth(4.4, 5.0, ts)));
+    const tx = ts < 4.4 ? mx + 19 : 49, tTop = -45 - lift, starX = tx + 10, starY = tTop - 11;
+    draw(TREE, TREE_PAL, tx, tTop);
+    const rays = (len, on, n = 9, q0 = 5) => {                              // rays shooting out of the top of the tree
+      const cx = tx + 15, cy = tTop - 4, ph = Math.floor(ts * 9);
+      for (let k = 0; k < n; k++) {
+        const a = -Math.PI + (k + 0.5) * Math.PI / n;
+        for (let q = q0; q <= len; q++) if ((q - ph) % 3 !== 0 && on) put(cx + Math.round(Math.cos(a) * q * 1.3), cy + Math.round(Math.sin(a) * q), k & 1 ? SPARK : GOLD);
+      }
+    };
+    const starRays = () => rays(17, (ts * 3.2) % 1 < 0.85, 9, 10);   // the one ray effect, used when the star is missing and when it lands
+    const drawStar = (x, y, bright) => STAR.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (row[i] !== ".") put(x + i, y + j, TREE_PAL[bright && row[i] === "y" ? "v" : row[i]]); });
+    const sparkle = (x, y) => { if (Math.floor(ts * 10) % 2) [[-4, 3], [14, 3], [5, -4], [5, 14], [-1, -1], [11, 12]].forEach(([dx, dy]) => put(x + dx, y + dy, SPARK)); };
+    if (ts > T_NOTICE + 0.3 && ts < T_LIFT) {                // the missing star is pointed out
+      const pulse = Math.sin(ts * 9) > 0;
+      starRays();
+      const edge = (i, j) => STAR[j][i] !== "." && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => (STAR[j + dy] || "")[i + dx] === undefined || (STAR[j + dy] || "")[i + dx] === ".");
+      STAR.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (edge(i, j)) put(starX + i, starY + j, pulse ? SPARK : GOLD); });   // outline only, not a solid star
+    }
+    // the girl arrives from the left with a star in her hand, then holds it up
+    const gx = Math.floor(-30 + 34 * ease2(clamp((ts - T_GIRL) / 3))), gWalking = ts > T_GIRL && ts < T_GIRL + 3;
+    let heldStar = null;
+    if (ts > T_GIRL) {
+      let sx = gx + 16, sy = -24;
+      if (!gWalking && ts < T_SHOW) { sx = gx + 5; sy = -15; }                 // she stops and holds it in front of her
+      if (ts >= T_SHOW && ts < T_LIFT) { const e = smooth(T_SHOW, T_SHOW + 0.6, ts); sx = Math.round(lerp(gx + 5, gx + 14, e)); sy = Math.round(lerp(-15, -42, e)); sparkle(sx, sy); }
+      else if (ts >= T_LIFT && ts < T_DONE) {                // they lift it between them and it floats up to the top
+        const e = smooth(T_LIFT, T_DONE, ts);
+        sx = Math.round(lerp(gx + 14, starX, e)); sy = Math.round(lerp(-42, starY, e) - 10 * Math.sin(Math.PI * e)); sparkle(sx, sy);
+      } else if (ts >= T_DONE) { sx = starX; sy = starY; }
+      if (!gWalking && ts < T_SHOW) heldStar = [sx, sy];                          // drawn after her, so it sits in front of her
+      else drawStar(sx, sy, ts >= T_DONE && Math.floor(ts * 4) % 2);
+    }
+    if (ts >= T_DONE && ts < T_DONE + 1.4) starRays();   // same effect as when it was missing
+    if (ts > T_DONE + 0.2) {                                 // lights come on
+      const g = smooth(T_DONE + 0.2, T_DONE + 1.6, ts);
+      ORN.forEach(([c, r, k], i) => { const tw = 0.5 + 0.5 * Math.sin(ts * 3 + i * 1.7); if (tw * g > 0.15) { const col = rgb(ORN_COL[k].map(v => Math.round(v * (0.65 + 0.35 * tw)))); for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) put(tx + c + dx, tTop + r + dy, col); } });
+    }
+    // characters
+    const step = Math.floor(ts * 5.5) % 2, alt = Math.floor(ts * 2.5) % 2;
+    const my = hop([T_NOTICE, T_ARR, T_DONE + 0.1]);
+    const pose = (who, x, hopY, lifted, up) => {             // which sprite, and where the feet are
+      const S = SPR[who];
+      return [S.stand, -30 - hopY];
+    };
+    let manRows, manY;
+    if (crouch) { manRows = SPR.man.crouch; manY = -manRows.length; }
+    else if (walking) { manRows = step ? SPR.man.walkB : SPR.man.walkA; manY = -30 + (step ? 0 : 1) - 1; }
+    else {
+      const M = SPR.man;
+      manRows = ts >= T_LOOK ? M.lookSmile : ts >= T_LIFT ? M.stand : ts >= T_SMILE ? M.look : ts >= T_ARR ? M.shock : M.stand;
+      manY = -30 - my;
+    }
+    const armOut = ts < 4.25 || crouch;
+    if (armOut) manRows = manRows.map((r, j) => (j === 21 || j === 22) && r[13] === "g" ? r.slice(0, 13) + "." + r.slice(14) : r);   // no stray hand pixel hanging under the outstretched arm
+    draw(manRows, PALS.man, mx, manY);
+    if (armOut) {                               // arms out to the tree
+      const ay = (crouch ? manY + 18 : -30 + 19 - lift * 0 - 1);
+      for (let x = mx + 13; x < tx + 3; x++) { put(x, ay, PALS.man.h); put(x, ay + 1, PALS.man.j); put(x, ay + 2, PALS.man.h); }
+      put(tx + 1, ay + 1, PALS.man.g); put(tx + 2, ay + 1, PALS.man.g);
+    }
+    if (ts > T_GIRL) {
+      const gy = hop([T_DONE + 0.1]);
+      let gRows, gY;
+      if (gWalking) { gRows = step ? SPR.girl.walkB : SPR.girl.walkA; gY = -30 + (step ? 0 : 1) - 1; }
+      else {
+        const G = SPR.girl;
+        gRows = ts >= T_LOOK ? G.lookSmile : (ts >= T_SMILE && ts < T_SHOW) ? G.closedSmile : G.stand;
+        gY = -30 - gy;
+      }
+      draw(gRows, PALS.girl, gx, gY);
+      if (heldStar) drawStar(heldStar[0], heldStar[1], false);
+    }
+    if ((ts > T_NOTICE && ts < T_GIRL + 0.4) || (ts > T_ARR && ts < T_SMILE)) { const ey = -30 - 14 - (hop([T_NOTICE, T_ARR]) ? 2 : 0); for (let j = 0; j < 9; j++) if (j !== 7) for (let i = 0; i < 2; i++) put(mx + 9 + i, ey + j, GOLD); }   // "!" over his head
+    if (ts > T_HEART) {                                      // a heart floats up between their heads
+      const q = ts - T_HEART, big = q > 0.35;
+      const H = big ? ["..rr...rr..", ".rrrr.rrrr.", "rrwrrrrrrrr", "rrrrrrrrrrr", ".rrrrrrrrr.", "..rrrrrrr..", "...rrrrr...", "....rrr....", ".....r....."]
+                    : ["..r.r..", ".rrrrr.", ".rrrrr.", "..rrr..", "...r..."];
+      const hx = Math.round((gx + 16 + mx + 4) / 2 - H[0].length / 2), hy = -30 - 3 - H.length - Math.round(2 * smooth(0, 1.2, q)) - (big && Math.floor(q * 2.5) % 2 ? 1 : 0);
+      H.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (row[i] !== ".") put(hx + i, hy + j, row[i] === "w" ? "rgb(255,214,222)" : "rgb(255,70,100)"); });
+    }
+    // closing message under the ground line, typed out letter by letter once the heart has appeared
+    const MSG = ["Thank you Marie, for lighting up my Christmas...", "Merry Christmas! and I love you..."], T_MSG = [25.2, 28.4];
+    ctx.font = "italic 400 30px Georgia, 'Times New Roman', serif"; ctx.textAlign = "left"; ctx.fillStyle = "rgb(243,236,232)";
+    MSG.forEach((s, n) => {
+      const k = Math.min(s.length, Math.floor((ts - T_MSG[n]) * 24)); if (k <= 0) return;
+      ctx.fillText(s.slice(0, k), (PW - ctx.measureText(s).width) / 2, SGY + 50 + n * 46);
+    });
+    ctx.textAlign = "center";
+    ctx.font = "700 8px ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace";   // back to the bouquet's glyph size
+  }
+
   // ---------- frame ----------
   const askEl = document.getElementById("ask"), askText = document.getElementById("askText"), askBtns = document.getElementById("askBtns");
-  const ASK_Q = "Will you be the red to my green?", ASK_END = "i hope we get even closer not just this Christmas, but next year and hopefully for the foreseeable future too",
-    ASK_LOVE = "gusto talaga kita marie, gusto ko ikaw maging gf ko", ASK_FINAL = "do you accept me as your potential other half?";
+  const ASK_Q = "Will you be the red to my green?", ASK_END1 = "I hope we get even closer not just this Christmas...", ASK_END2 = "But next year and hopefully the foreseeable future too...",
+    ASK_LOVE = "Gusto talaga kita Marie, I'm serious about you.", ASK_FINAL = "Would you be willing to trust my intentions..?";
   const askText2 = document.getElementById("askText2"), askText3 = document.getElementById("askText3");
   // letter-by-letter text. The not-yet-typed rest stays in the layout (invisible) so the text doesn't jump around as it grows.
   const typers = new Map();
-  function say(el, str, done, speed = 48) {
+  function say(el, str, done, speed = 48, sched) {
     clearInterval(typers.get(el));
     const a = document.createElement("span"), b = document.createElement("span");
     b.style.visibility = "hidden"; b.textContent = str; el.textContent = ""; el.append(a, b);
     el.setAttribute("aria-label", str);
-    const start = performance.now();
+    const start = performance.now(); let lastI = 0;
     const id = setInterval(() => {   // paced by the clock, not by tick count, so a busy frame can't slow the typing down
-      const i = Math.min(str.length, 1 + Math.floor((performance.now() - start) / speed));
+      const el_ms = performance.now() - start;
+      let i;
+      if (sched) { i = 0; while (i < sched.length && sched[i] <= el_ms) i++; }   // pre-planned timing, with pauses
+      else i = Math.min(str.length, 1 + Math.floor(el_ms / speed));
       a.textContent = str.slice(0, i); b.textContent = str.slice(i);
+      if (i > lastI) { lastI = i; if (str[i - 1] !== " ") tick(); }
       if (i >= str.length) { clearInterval(id); if (done) done(); }
     }, 8);
     typers.set(el, id);
   }
   const FAST = 12;   // ms per letter for everything after the opening question (the question itself types at 48)
+  // Typing that reads like a person writing slowly: uneven letter pace, and a stop at every comma, full stop and question mark.
+  function readSched(str) {
+    const out = []; let t = 0;
+    for (let k = 0; k < str.length; k++) {
+      out.push(t);
+      const c = str[k];
+      t += 46 + 36 * hash(k * 7 + str.length, 3);
+      if (c === ",") t += 320;
+      else if (c === ".") t += str[k + 1] === "." ? 170 : 480;
+      else if (c === "?") t += 440;
+    }
+    return out;
+  }
+  const readHold = str => 1300 + 24 * str.length;   // how long a finished line stays up before it goes
+  const READ_LINES = [
+    "I know that life has thrown you many different problems,",
+    "and I also know that none of them were ever easy to heal from.",
+    "In fact, you're still healing from them nga e...",
+    "But I want to help you, I want to be there to support you.",
+    "I know that it isn't easy for you to trust again, and I get that,",
+    "But I mean all of this in the most genuine way. I swear on my life.",
+    "So, Marie,",
+    "I ask you this sincerely..."
+  ];
+  function fadeSwap(next) {        // fade the middle line out, then run next() on a blank line
+    askText2.style.opacity = 0;
+    later(() => {
+      askText2.style.transition = "none"; askText2.style.opacity = 1;
+      later(() => { askText2.style.transition = ""; }, 50);
+      next();
+    }, 1100);
+  }
+  function readLine(i) {
+    const str = READ_LINES[i], last = i === READ_LINES.length - 1;
+    say(askText2, str, () => later(() => {
+      if (last) later(() => say(askText3, ASK_FINAL, () => later(() => askBtns2.classList.remove("wait"), 700), 0, readSched(ASK_FINAL)), 1800);   // the question, under the last line
+      else fadeSwap(() => readLine(i + 1));
+    }, readHold(str)), 0, readSched(str));
+  }
+  const askBtns2 = document.getElementById("askBtns2");
+  const REPLY_YES = "Thank you, Marie. That means everything to me...", REPLY_NO = "That's okay, Marie. Take all the time you need.";
+  function replyThenUnravel(reply) {                                                     // either answer leads on to the tree scene
+    askBtns2.style.display = "none"; sReply(); say(askText3, reply, () => {
+      later(() => { textGone = true; }, 2800);                                           // all the text fades away
+      later(() => { UN = (performance.now() - t0) / 1000; }, 2800 + 2300);             // then the bouquet comes apart
+    }, 0, readSched(reply));
+  }
+  document.getElementById("yes2").addEventListener("click", () => replyThenUnravel(REPLY_YES));
+  document.getElementById("no2").addEventListener("click", () => replyThenUnravel(REPLY_NO));
   let asked = false; const timers = [];
   const later = (fn, ms) => timers.push(setTimeout(fn, ms));
   const yesBtn = document.getElementById("yes"), noBtn = document.getElementById("no");
@@ -605,32 +976,144 @@
   ];
   let noCount = 0;
   function resetAsk() {
-    noCount = 0; yesTime = 0; asked = false; timers.forEach(clearTimeout); timers.length = 0; typers.forEach(clearInterval); askText.textContent = ""; askText2.textContent = ""; askText3.textContent = ""; askText2.style.opacity = ""; askBtns.style.display = ""; askBtns.classList.add("wait");
+    noCount = 0; yesTime = 0; asked = false; UN = 0; textGone = false; XF.on = false; timers.forEach(clearTimeout); timers.length = 0; typers.forEach(clearInterval); askText.textContent = ""; askText2.textContent = ""; askText3.textContent = ""; askBtns2.classList.add("wait"); askBtns2.style.display = ""; askText2.style.opacity = ""; askBtns.style.display = ""; askBtns.classList.add("wait"); cvs.style.opacity = "";
     noBtn.style.display = ""; noBtn.textContent = "no"; yesBtn.style.fontSize = ""; yesBtn.style.padding = "";
   }
-  yesBtn.addEventListener("click", () => { askBtns.style.display = "none"; yesTime = performance.now(); redraw();
+  yesBtn.addEventListener("click", () => { askBtns.style.display = "none"; yesTime = performance.now(); redraw(); sYes();
     say(askText, "yayyy ily marie mwamwa", null, FAST);
     // once the colour has finished flooding back: hope message, hold to read, fade it out, then the confession, then the question
-    later(() => say(askText2, ASK_END, () => later(() => {
-      askText2.style.opacity = 0;
-      later(() => {
-        askText2.style.transition = "none"; askText2.style.opacity = 1;
-        say(askText2, ASK_LOVE, () => later(() => say(askText3, ASK_FINAL, null, FAST), 2000), FAST);
-        later(() => { askText2.style.transition = ""; }, 50);
-      }, 1000);
-    }, 4500), FAST), YES_GLOW * 1000 + 800);
+    const fastLine = (str, hold, next) => say(askText2, str, () => later(() => fadeSwap(next), hold), FAST);
+    later(() => fastLine(ASK_END1, readHold(ASK_END1), () => fastLine(ASK_END2, readHold(ASK_END2), () => fastLine(ASK_LOVE, 3200, () => readLine(0)))), YES_GLOW * 1000 + 800);
   });
   noBtn.addEventListener("click", () => {
-    const [line, label] = NO_LINES[Math.min(noCount, NO_LINES.length - 1)]; noCount++;
+    const [line, label] = NO_LINES[Math.min(noCount, NO_LINES.length - 1)]; noCount++; sNo(noCount);
     say(askText, line, null, FAST);
     yesBtn.style.fontSize = (0.9 + 0.1 * noCount) + "rem"; yesBtn.style.padding = (0.45 + 0.07 * noCount) + "rem " + (1.7 + 0.25 * noCount) + "rem";
     if (noCount >= NO_LINES.length) noBtn.style.display = "none"; else noBtn.textContent = label;
   });
-  const haloEl = document.getElementById("halo"), raysEl = document.querySelectorAll("#rays");
+  const sceneBg = document.getElementById("scenebg"), haloEl = document.getElementById("halo"), raysEl = document.querySelectorAll("#rays");
   const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const IDLE_MS = 90;   // ~11 fps once settled
   let lastInput = 0;
   let t0 = performance.now(), last = 0, uy = 0, ux = 0, zoom = 0;
+  // ---------- the present: waits closed and spinning, then pops open and bursts into the bouquet ----------
+  const OPEN_DELAY = 1.7, BOX_END = 2.8;        // the bouquet starts OPEN_DELAY s after the click; the box is gone by BOX_END
+  let clickAt = still ? 1 : 0, OT = -1, NOWS = 0, BOXGL = 0;   // OT: seconds since the click (-1 = still closed)
+  const HW = 200, GY0 = -95, GY1 = 140, LY0 = 114, LY1 = 186, LW = 212, LYC = (LY0 + LY1) / 2, GYC = (GY0 + GY1) / 2, WALL = 12, TILT = 0.06;
+  const C_PAPER = [196, 28, 44], C_DOT = [236, 128, 138], C_LID = [158, 18, 38], C_RIB = [226, 190, 118], C_RIBH = [255, 240, 196],
+        C_IN = [255, 218, 150], C_INW = [196, 96, 70], C_HOLLY = [40, 124, 70], C_HOLLYL = [110, 190, 110], C_BERRY = [226, 40, 58];
+  const GC = [0, 0, 0], S_W = 34;
+  let S_BASE = C_PAPER, S_CU = -1e9, S_CV = -1e9;     // wrapping-paper shader: base colour and where the ribbon bands run
+  function shade(u, v) {                              // red paper with little dots, cream-gold satin bands; returns how far to lift the point off the face
+    const du = Math.abs(u - S_CU), dv = Math.abs(v - S_CV);
+    if (du < S_W || dv < S_W) { mixInto(GC, C_RIB, C_RIBH, Math.pow(Math.max(0, 1 - Math.min(du, dv) / S_W), 2) * 0.8); return 3; }
+    const row = Math.floor(v / 26), uu = ((u + (row & 1 ? 15 : 0)) % 30) - 15, vv = v - row * 26 - 13;
+    setC(GC, uu * uu + vv * vv < 30 ? C_DOT : S_BASE); return 0;
+  }
+  function shadeWall(u, v) { mixInto(GC, C_INW, C_IN, clamp(v / 250)); return 0; }   // inside: warm, brighter toward the bottom
+  function shadeFlat() { setC(GC, S_BASE); return 0; }
+  function gquad(ox, oy, oz, ax, ay, az, la, su, bx, by, bz, lb, sv, nx, ny, nz, fn) {
+    const na = Math.ceil(la / su), nb = Math.ceil(lb / sv);
+    for (let i = 0; i <= na; i++) {
+      const u = la * i / na;
+      for (let j = 0; j <= nb; j++) {
+        const v = lb * j / nb, lift = fn(u, v);
+        emit(ox + ax * u + bx * v + nx * lift, oy + ay * u + by * v + ny * lift, oz + az * u + bz * v + nz * lift, nx, ny, nz, 0.16, GC, GC);
+      }
+    }
+  }
+  const rotY = a => { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; };
+  const rotZ = a => { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; };
+  const rotX = a => { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; };
+  const RT = new Float64Array(9), LMm = new Float64Array(9), TMP = new Float64Array(9);
+  function setXF(m, px, py, pz, s, tx, ty, tz) { XF.m.set(m); XF.px = px; XF.py = py; XF.pz = pz; XF.s = s; XF.tx = tx; XF.ty = ty; XF.tz = tz; XF.on = true; }
+  function ball(cx, cy, cz, r, col, sy) {
+    for (let a = 0; a <= 9; a++) { const p = Math.PI * a / 9, sp = Math.sin(p), cp = Math.cos(p);
+      for (let b = 0; b < 18; b++) { const q = 2 * Math.PI * b / 18, nx = sp * Math.cos(q), nz = sp * Math.sin(q);
+        emit(cx + nx * r, cy + cp * r * sy, cz + nz * r, nx, cp, nz, 0.1, col, col); } }
+  }
+  function bowLoop(rot, side) {                         // one ribbon loop of the bow; rot 0 lies in the x-y plane, 1 in the z-y plane
+    const R = 74, H = 40, WD = 22, phi = 0.62, cp = Math.cos(phi), sp = Math.sin(phi), y0 = LY1 + 12;
+    for (let i = 0; i <= 64; i++) {
+      const u = 2 * Math.PI * i / 64, ex = R * (1 - Math.cos(u)), ey = H * Math.sin(u);
+      const px = side * (ex * cp - ey * sp), py = ex * sp + ey * cp;
+      let tx = side * (R * Math.sin(u) * cp - H * Math.cos(u) * sp), ty = R * Math.sin(u) * sp + H * Math.cos(u) * cp;
+      const tl = Math.hypot(tx, ty) || 1, nx = -ty / tl, ny = tx / tl;
+      for (let c = -3; c <= 3; c++) {
+        const w = c / 3 * WD, sh = 1 - Math.abs(c) / 5;
+        mixInto(GC, C_RIB, C_RIBH, sh * sh);
+        if (rot === 0) emit(px, y0 + py, w, nx, ny, 0, 0.06, GC, GC); else emit(w, y0 + py, px, 0, ny, nx, 0.06, GC, GC);
+      }
+    }
+  }
+  const GSPARK = [[255, 214, 96], [255, 244, 214], [252, 168, 198], [240, 76, 100], [124, 214, 140]];
+  function drawGift() {
+    const ot = OT, open = ot >= 0;
+    const th = NOWS * 0.55 + (open ? 0.4 * ot * ot : 0);                                     // keeps turning, faster as it opens
+    const hover = 7 * Math.sin(NOWS * 1.6) * (open ? Math.max(0, 1 - ot / 0.3) : 1);
+    const wob = open && ot < 0.5 ? 0.06 * Math.sin(ot * 55) * (1 - ot / 0.5) : 0;             // a little shake before the lid goes
+    mul3(rotZ(wob), rotY(th), TMP); mul3(rotX(TILT), TMP, RT);
+    const bs = open ? 1 - smooth(1.15, 1.95, ot) : 1;                                       // then the box folds away into the sparkle
+    if (bs > 0.03) {
+      setXF(RT, 0, GYC, 0, bs, 0, hover, 0);
+      const H = GY1 - GY0; S_BASE = C_PAPER; S_CV = -1e9; S_CU = HW;
+      gquad(-HW, GY0, -HW, 1, 0, 0, 2 * HW, 4, 0, 1, 0, H, 6, 0, 0, -1, shade);
+      gquad(-HW, GY0, HW, 1, 0, 0, 2 * HW, 4, 0, 1, 0, H, 6, 0, 0, 1, shade);
+      gquad(-HW, GY0, -HW, 0, 0, 1, 2 * HW, 4, 0, 1, 0, H, 6, -1, 0, 0, shade);
+      gquad(HW, GY0, -HW, 0, 0, 1, 2 * HW, 4, 0, 1, 0, H, 6, 1, 0, 0, shade);
+      S_CU = -1e9; gquad(-HW, GY0, -HW, 1, 0, 0, 2 * HW, 8, 0, 0, 1, 2 * HW, 8, 0, -1, 0, shade);
+      if (open) {                                                                          // the open top: rim, warm inner walls and a glowing floor
+        S_BASE = C_PAPER;
+        gquad(-HW, GY1, -HW, 1, 0, 0, 2 * HW, 5, 0, 0, 1, WALL, 5, 0, 1, 0, shadeFlat);
+        gquad(-HW, GY1, HW - WALL, 1, 0, 0, 2 * HW, 5, 0, 0, 1, WALL, 5, 0, 1, 0, shadeFlat);
+        gquad(-HW, GY1, -HW, 0, 0, 1, 2 * HW, 5, 1, 0, 0, WALL, 5, 0, 1, 0, shadeFlat);
+        gquad(HW - WALL, GY1, -HW, 0, 0, 1, 2 * HW, 5, 1, 0, 0, WALL, 5, 0, 1, 0, shadeFlat);
+        const I = HW - WALL, IH = GY1 - GY0 - WALL, y = GY0 + WALL;
+        gquad(-I, y, -I, 1, 0, 0, 2 * I, 5, 0, 1, 0, IH, 6, 0, 0, 1, shadeWall);
+        gquad(-I, y, I, 1, 0, 0, 2 * I, 5, 0, 1, 0, IH, 6, 0, 0, -1, shadeWall);
+        gquad(-I, y, -I, 0, 0, 1, 2 * I, 5, 0, 1, 0, IH, 6, 1, 0, 0, shadeWall);
+        gquad(I, y, -I, 0, 0, 1, 2 * I, 5, 0, 1, 0, IH, 6, -1, 0, 0, shadeWall);
+        S_BASE = C_IN; gquad(-I, y, -I, 1, 0, 0, 2 * I, 8, 0, 0, 1, 2 * I, 8, 0, 1, 0, shadeFlat);
+      }
+    }
+    const lp = open ? ot - 0.45 : 0;
+    if (lp < 1.4 && bs > 0.03) {
+      const dy = lp > 0 ? 300 * ease(clamp(lp / 0.8)) + (lp > 0.8 ? 1400 * (lp - 0.8) * (lp - 0.8) : 0) : 0;
+      mul3(rotZ(lp > 0 ? 0.7 * smooth(0, 1.1, lp) : 0), rotY(lp > 0 ? 3 * lp : 0), LMm); mul3(RT, LMm, TMP);
+      const vy = LYC + dy - GYC;
+      setXF(TMP, 0, LYC, 0, 1, RT[1] * vy, GYC + RT[4] * vy - LYC + hover, RT[7] * vy);
+      const LH = LY1 - LY0; S_BASE = C_LID; S_CV = -1e9; S_CU = LW;
+      gquad(-LW, LY0, -LW, 1, 0, 0, 2 * LW, 4, 0, 1, 0, LH, 6, 0, 0, -1, shade);
+      gquad(-LW, LY0, LW, 1, 0, 0, 2 * LW, 4, 0, 1, 0, LH, 6, 0, 0, 1, shade);
+      gquad(-LW, LY0, -LW, 0, 0, 1, 2 * LW, 4, 0, 1, 0, LH, 6, -1, 0, 0, shade);
+      gquad(LW, LY0, -LW, 0, 0, 1, 2 * LW, 4, 0, 1, 0, LH, 6, 1, 0, 0, shade);
+      S_CV = LW; gquad(-LW, LY1, -LW, 1, 0, 0, 2 * LW, 4, 0, 0, 1, 2 * LW, 4, 0, 1, 0, shade);
+      if (open) { S_BASE = C_INW; S_CU = S_CV = -1e9; gquad(-LW, LY0, -LW, 1, 0, 0, 2 * LW, 8, 0, 0, 1, 2 * LW, 8, 0, -1, 0, shadeFlat); }
+      bowLoop(0, 1); bowLoop(0, -1); bowLoop(1, 1); bowLoop(1, -1);                        // the bow: four loops round a knot
+      ball(0, LY1 + 16, 0, 27, C_RIBH, 0.8);
+      for (let k = 0; k < 3; k++) {                                                        // a sprig of holly tucked in at the knot
+        const a = 0.5 + k * 2.1, d = [Math.cos(a) * 0.8, 0.25, Math.sin(a) * 0.8];
+        frameBlade([Math.cos(a) * 18, LY1 + 16, Math.sin(a) * 18], d, 84, 21, 16, 7, C_HOLLY, C_HOLLYL, 0.3);
+      }
+      ball(10, LY1 + 34, 5, 10, C_BERRY, 1); ball(-9, LY1 + 33, 9, 10, C_BERRY, 1); ball(0, LY1 + 36, -10, 10, C_BERRY, 1);
+    }
+    XF.on = false;
+    if (!open) {                                                                           // little stars twinkling round it
+      for (let k = 0; k < 18; k++) {
+        const a = NOWS * 0.4 + k * 2.4, r = 300 + 60 * hash(k, 3), y = -90 + 360 * hash(k, 4), b = 0.5 + 0.5 * Math.sin(NOWS * 3 + k * 7);
+        const col = GSPARK[k % 5]; GC[0] = col[0] * b; GC[1] = col[1] * b; GC[2] = col[2] * b;
+        emit(Math.cos(a) * r, y, Math.sin(a) * r, 0, 1, 0, 0.3, GC, GC, b > 0.7 ? "*" : b > 0.4 ? "+" : ".");
+      }
+    } else {                                                                               // the burst when the lid goes
+      for (let k = 0; k < 120; k++) {
+        const s0 = 0.5 + 0.5 * hash(k, 5), life = 1.5 + 1.1 * hash(k, 7), tau = ot - s0; if (tau < 0 || tau > life) continue;
+        const u = 2 * Math.PI * hash(k, 1), w = 2 * hash(k, 2) - 1, rr = Math.sqrt(1 - w * w), sp = 160 + 330 * hash(k, 3), e = tau * (1 - 0.18 * tau), f = 1 - tau / life;
+        const col = GSPARK[(hash(k, 6) * 5) | 0]; GC[0] = col[0] * f; GC[1] = col[1] * f; GC[2] = col[2] * f;
+        emit(rr * Math.cos(u) * sp * e, GY1 + 20 + (0.25 + 0.75 * Math.abs(w)) * sp * e - 60 * tau * tau, rr * Math.sin(u) * sp * e, 0, 1, 0, 0.3, GC, GC, f > 0.55 ? "*" : f > 0.28 ? "+" : ".");
+      }
+    }
+  }
+
 
   // Intro: the blooms appear and open on their own first. At POP the bouquet itself starts to arrive:
   // stems rise to meet them, greenery unfurls, the wrapping pops around the stems, and the ribbon ties.
@@ -644,7 +1127,7 @@
       const k = smooth(0, YES_GLOW, (performance.now() - yesTime) / 1000);
       GR = gGrey * (1 - k); GL = Math.max(GL, 0.7 * Math.sin(Math.PI * k));
     }
-    raysEl.forEach(r => r.style.opacity = (GL * 0.4).toFixed(3)); haloEl.style.opacity = (GL * 0.5).toFixed(3); haloEl.style.transform = "translate(-50%,-50%) scale(" + (0.8 + 0.3 * GL).toFixed(3) + ")";
+    const GLX = Math.max(GL, BOXGL); raysEl.forEach(r => r.style.opacity = (GLX * 0.4).toFixed(3)); haloEl.style.opacity = (GLX * 0.5).toFixed(3); haloEl.style.transform = "translate(-50%,-50%) scale(" + (0.8 + 0.3 * GLX).toFixed(3) + ")";
     const al = (still ? uy : 0.35 * Math.sin(0.35 * t) + uy) + 0.9 * ci;
     const be = still ? -0.2 + ux : -0.2 + 0.05 * Math.sin(0.13 * t) + ux;
     const ga = still ? 0 : 0.04 * Math.sin(0.19 * t + 1);
@@ -655,16 +1138,31 @@
     for (const it of items) updateStem(it, t);
     const grow = ease(clamp((tb - 0.1) / 1.4));
     FIT = true;
-    for (const it of items) for (const lf of it.leaves) leaf(it, lf, tb);
-    for (const lf of fan) fanLeaf(lf, tb);
-    if (grow > 0) for (const it of items) stem(it, grow);
-    for (const it of items) { if (it.kind === "b") { LILY = true; bud(it, tb + 1.0); LILY = false; } else if (it.kind === "f") { LILY = true; flower(it, t); LILY = false; } else sprigLeaves(it, tb + 0.6); }
+    UU = UN > 0 ? t - UN : -1;
+    for (const it of items) it.e = scatP(it.sc);
+    for (const it of items) { RET = 1 - clamp(it.e * 2.2); for (const lf of it.leaves) leaf(it, lf, tb); }
+    RET = 1;
+    for (const lf of fan) { const e = scatP(lf.sc); xfSet(lf.sc, Math.cos(lf.az) * 90, 10, Math.sin(lf.az) * 90, e, t); FITK = 1 + 8 * e; fanLeaf(lf, tb); XF.on = false; }
+    FITK = 1;
+    if (grow > 0) for (const it of items) stem(it, grow * (1 - clamp(it.e * 2.2)));
+    for (const it of items) {
+      const e = it.e, k = it.cur;
+      RET = 1 - clamp(e * 2.2); FITK = 1 + 8 * e;
+      if (it.kind === "b") { LILY = true; xfSet(it.sc, k.hx, k.hy, k.hz, e, t); bud(it, tb + 1.0); LILY = false; }
+      else if (it.kind === "f") { LILY = true; xfSet(it.sc, k.hx, k.hy, k.hz, e, t); flower(it, t); LILY = false; }
+      else { LILY = it.type === 4; if (it.type >= 3) xfSet(it.sc, k.hx, k.hy, k.hz, e, t); sprigLeaves(it, tb + 0.6); LILY = false; }
+      XF.on = false;
+    }
+    RET = 1; FITK = 1;
     FIT = false;
+    WRAPG = true;
     if (tb > TISSUE_T0) wrap(tb);                      // tissue pops in first, then the sheets one by one
     const rp = clamp((tb - RIBBON_T0) / 0.8);          // the ribbon ties last, once everything else is in place
     if (rp > 0) { SC = 0.03 + 0.97 * back(rp); ribbon(t); SC = 1; }
+    WRAPG = false;
     drawParts(tb - RIBBON_T0);                 // petals only start drifting after the ribbon
-    askEl.classList.toggle("show", t > ASK_T);
+    if (!clickAt || OT < BOX_END) { BIAS = 0; SC = 1; TW = 0; FIT = false; LILY = false; WRAPG = false; drawGift(); XF.on = false; }
+    askEl.classList.toggle("show", t > ASK_T && !textGone);
     if (t > ASK_T && !asked) { asked = true; setTimeout(() => say(askText, ASK_Q, () => askBtns.classList.remove("wait")), 1200); } document.body.classList.toggle("asking", t > ASK_T);
   }
 
@@ -701,14 +1199,224 @@
   cvs.addEventListener("wheel", e => { lastInput = performance.now(); e.preventDefault(); zoom = clamp(zoom + e.deltaY * 0.6, -450, 1000); redraw(); }, { passive: false });
 
   if (still) { render(20); paint(); return; }
-  cvs.addEventListener("dblclick", () => { t0 = performance.now(); uy = 0; ux = 0; zoom = 0; resetAsk(); });
+  // ---------- sound: starts on the first tap (iPhones refuse sound before one) ----------
+  // Music plays from audio/music.mp3 if that file exists; otherwise a soft music-box loop is generated in code. Every effect is generated, so there are no other files.
+  let AC = null, master = null, sfx = null, lp = null, bus = null, NB = null, bgm = null, usingFile = false, fbTimer = 0, muted = false, muteBtn = null, lastTick = 0;
+  const mf = m => 440 * Math.pow(2, (m - 69) / 12);
+  const PENT = [72, 74, 76, 79, 81, 84, 88];
+  function audioInit() {                                         // runs inside the tap / key press
+    if (AC) return;
+    const Ctor = window.AudioContext || window.webkitAudioContext; if (!Ctor) return;
+    try {
+      if ("audioSession" in navigator) navigator.audioSession.type = "playback";    // lets sound play even with the iPhone's silent switch on
+      AC = new Ctor();
+      const comp = AC.createDynamicsCompressor();
+      master = AC.createGain(); master.gain.value = muted ? 0 : 0.9; master.connect(comp); comp.connect(AC.destination);
+      sfx = AC.createGain(); sfx.gain.value = 0.75; sfx.connect(master);
+      lp = AC.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 18000;
+      bus = AC.createGain(); bus.gain.value = 0; lp.connect(bus); bus.connect(master);
+      NB = AC.createBuffer(1, AC.sampleRate * 3, AC.sampleRate); const d = NB.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      const k = AC.createBufferSource(); k.buffer = AC.createBuffer(1, 1, 22050); k.connect(AC.destination); k.start(0);   // the usual iOS unlock
+      AC.resume();
+      startMusic(); loadSfx(); makeMuteButton();
+      document.addEventListener("pointerdown", () => { if (AC && AC.state !== "running" && !document.hidden) AC.resume(); });
+      document.addEventListener("visibilitychange", () => {
+        if (!AC) return;
+        if (document.hidden) { AC.suspend(); if (bgm) bgm.pause(); } else { AC.resume(); if (usingFile) bgm.play().catch(() => {}); }
+      });
+    } catch (e) { AC = null; }
+  }
+  // ---- optional sound-effect files. Drop mp3s in audio/ and list them here; anything missing just falls back to the generated sound.
+  const SFX_FILES = { sparkle: "audio/sparkle.mp3", pop: "audio/pop.mp3" };
+  const SFX_BUF = {};
+  function loadSfx() {                                           // called once from audioInit(), inside the first tap
+    Object.entries(SFX_FILES).forEach(([name, url]) => {
+      fetch(url).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
+        .then(raw => AC.decodeAudioData(raw))
+        .then(buf => { SFX_BUF[name] = buf; }).catch(() => {});
+    });
+  }
+  function playSfx(name, w = 0, vol = 1) {                       // returns false if that file isn't loaded, so `playSfx(..) || synth()` works
+    if (!AC || !SFX_BUF[name]) return false;
+    const src = AC.createBufferSource(), g = AC.createGain();
+    src.buffer = SFX_BUF[name]; g.gain.value = vol; src.connect(g); g.connect(sfx); src.start(AC.currentTime + w);
+    return true;
+  }
+  function makeMuteButton() {
+    muteBtn = document.createElement("button"); muteBtn.type = "button"; muteBtn.textContent = "sound: on"; muteBtn.setAttribute("aria-label", "Turn sound off");
+    muteBtn.style.cssText = "position:fixed;top:max(.6rem,env(safe-area-inset-top));right:.6rem;z-index:6;font:12px ui-monospace,Menlo,Consolas,monospace;color:#9bb8a3;background:rgba(13,19,15,.6);border:1px solid #3c5a47;border-radius:6px;padding:.3rem .6rem;cursor:pointer;";
+    muteBtn.addEventListener("click", e => {
+      e.stopPropagation(); muted = !muted; master.gain.setTargetAtTime(muted ? 0 : 0.9, AC.currentTime, 0.05);
+      muteBtn.textContent = muted ? "sound: off" : "sound: on"; muteBtn.setAttribute("aria-label", muted ? "Turn sound on" : "Turn sound off");
+    });
+    document.body.append(muteBtn);
+  }
+  function startMusic() {
+    bgm = new Audio("audio/music.mp3"); bgm.loop = true; bgm.preload = "auto"; bgm.setAttribute("playsinline", "");
+    try { AC.createMediaElementSource(bgm).connect(lp); } catch (e) {}
+    const fallback = () => { if (!usingFile && !fbTimer) startFallback(); };
+    bgm.addEventListener("error", fallback);
+    bgm.play().then(() => { usingFile = true; }).catch(fallback);
+    bus.gain.setTargetAtTime(0.5, AC.currentTime + 0.2, 1.2);                               // fades in
+  }
+  const CHORDS = [[48, 55, 59, 64], [45, 52, 55, 60], [41, 48, 52, 57], [43, 50, 55, 59]];
+  function startFallback() {                                                                // a slow music-box loop: four chords, arpeggiated
+    let next = AC.currentTime + 0.3, step = 0;
+    fbTimer = setInterval(() => {
+      if (document.hidden || AC.state !== "running") { next = Math.max(next, AC.currentTime + 0.1); return; }
+      while (next < AC.currentTime + 1.2) {
+        const ch = CHORDS[((step / 8) | 0) % 4], k = step % 8;
+        bell(ch[[0, 1, 2, 3, 2, 1, 3, 2][k]] + 12 + (k === 3 || k === 7 ? 12 : 0), next, 0.16, lp);
+        if (k === 0) pad(ch[0], next, 3.2, 0.07, lp);
+        next += 0.4; step++;
+      }
+    }, 250);
+  }
+  // ---- building blocks. "w" is a delay in seconds from now.
+  function bell(m, t, vol, dest) {
+    const f = mf(m);
+    [[1, 1, 1.8], [2.76, 0.25, 0.5], [5.4, 0.08, 0.25]].forEach(([r, a, dur]) => {
+      const o = AC.createOscillator(), g = AC.createGain(); o.frequency.value = f * r;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol * a, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.05);
+    });
+  }
+  function pad(m, t, dur, vol, dest) {
+    [1, 1.004, 2].forEach((r, k) => {
+      const o = AC.createOscillator(), g = AC.createGain(); o.type = k === 2 ? "sine" : "triangle"; o.frequency.value = mf(m) * r;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol / (k === 2 ? 3 : 2), t + dur * 0.4); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.05);
+    });
+  }
+  function tone(f, w, dur, o = {}) {
+    if (!AC) return;
+    const t = AC.currentTime + w, osc = AC.createOscillator(), g = AC.createGain();
+    osc.type = o.type || "sine"; osc.frequency.setValueAtTime(f, t); if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(o.vol || 0.2, t + (o.attack || 0.008)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g); g.connect(sfx); osc.start(t); osc.stop(t + dur + 0.05);
+  }
+  function noise(w, dur, o = {}) {
+    if (!AC) return;
+    const t = AC.currentTime + w, src = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+    src.buffer = NB; src.loop = true; f.type = o.type || "bandpass"; f.Q.value = o.q || 0.8;
+    f.frequency.setValueAtTime(o.f0 || 1000, t); if (o.f1) f.frequency.exponentialRampToValueAtTime(o.f1, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(o.vol || 0.15, t + (o.attack || dur * 0.3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(sfx); src.start(t, Math.random() * 2); src.stop(t + dur + 0.05);
+  }
+  const chime = (m, w, vol) => { if (AC) bell(m, AC.currentTime + w, vol, sfx); };
+  const arp = (notes, w, step, vol) => notes.forEach((m, i) => chime(m, w + i * step, vol));
+  const swell = (chord, dur, vol) => { if (AC) chord.forEach(m => pad(m, AC.currentTime, dur, vol, sfx)); };
+  const whoosh = (dur, f0, f1, vol) => noise(0, dur, { f0, f1, vol, q: 0.9 });
+  const knock = () => { tone(130, 0, 0.14, { to: 60, vol: 0.3 }); noise(0, 0.06, { type: "lowpass", f0: 500, vol: 0.12, attack: 0.005 }); };
+  const step = () => noise(0, 0.07, { type: "lowpass", f0: 420 + Math.random() * 120, vol: 0.1, attack: 0.005 });
+  const thud = () => { tone(95, 0, 0.3, { to: 42, vol: 0.4 }); noise(0, 0.12, { type: "lowpass", f0: 380, vol: 0.2, attack: 0.005 }); };
+  const rustle = v => noise(0, 0.16, { type: "highpass", f0: 3200 + Math.random() * 2500, vol: v || 0.07, attack: 0.02 });
+  const blip = (up, v) => { tone(up ? 520 : 460, 0, 0.16, { to: up ? 920 : 280, type: "triangle", vol: v || 0.14 }); };
+  function tick() {                                                                          // typing: a very soft tap, at most one every 40 ms
+    if (!AC || muted) return; const n = performance.now(); if (n - lastTick < 40) return; lastTick = n;
+    tone(1500 + Math.random() * 500, 0, 0.035, { vol: 0.035, attack: 0.002 });
+  }
+  function musicFilter(f, secs) { if (!AC) return; const p = lp.frequency, t = AC.currentTime; p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.exponentialRampToValueAtTime(f, t + secs); }
+  function musicLevel(v, secs) { if (AC) bus.gain.setTargetAtTime(v, AC.currentTime, secs / 3); }
+  const sYes = () => { musicFilter(18000, 5); swell([60, 64, 67, 72], 5, 0.1); arp([76, 79, 84, 88, 91, 96], 0.2, 0.16, 0.1); };
+  const sNo = n => { blip(false, 0.12); if (n >= 6) { tone(330, 0.2, 0.25, { to: 220, type: "triangle", vol: 0.1 }); } };
+  const sReply = () => { swell([60, 64, 67, 71], 3.5, 0.08); arp([84, 88, 91], 0.1, 0.2, 0.09); };
+  // ---- cues: what plays at each moment. Each list is keyed to its own clock and fires once as that clock passes.
+  const CUES_BOX = [                                                                         // seconds since the tap
+    [0.05, knock], [0.17, knock], [0.29, knock],
+    [0.45, () => { if (playSfx("pop")) return; tone(180, 0, 0.14, { to: 520, vol: 0.3 }); noise(0, 0.1, { f0: 900, vol: 0.2, attack: 0.005 }); whoosh(1.1, 250, 4200, 0.16); }],
+    [0.55, () => arp([84, 88, 91, 96, 91, 88, 84, 79], 0, 0.12, 0.09)],
+    [1.15, () => playSfx("sparkle") || whoosh(0.9, 3800, 300, 0.1)],
+    [1.4, () => swell([60, 64, 67, 71, 76], 3.2, 0.07)]
+  ];
+  const CUES_BQ = [];                                                                        // seconds on the bouquet's clock
+  [1.4, 1.4, 1.5, 1.8, 2.0, 2.1, 2.3, 2.4, 2.7, 2.8, 3.0, 3.1, 3.2].forEach((d, i) => CUES_BQ.push([d + 0.45, () => chime(PENT[(i * 3) % 7], 0, 0.09)]));
+  CUES_BQ.push([POP + TISSUE_T0, () => noise(0, 0.5, { type: "highpass", f0: 3000, vol: 0.09, attack: 0.1 })]);
+  for (let i = 0; i < ARRIVE.length; i++) CUES_BQ.push([POP + SHEET_T0 + i * SHEET_STEP, () => rustle(0.06)]);
+  CUES_BQ.push([POP + RIBBON_T0, () => { whoosh(0.5, 2500, 5000, 0.1); chime(88, 0.25, 0.14); chime(95, 0.4, 0.1); }]);
+  CUES_BQ.push([FX0, () => { swell([60, 64, 67, 72], 4.5, 0.1); arp([84, 88, 91, 96], 0, 0.2, 0.08); }]);
+  CUES_BQ.push([FX0 + GLOW_UP + GLOW_HOLD, () => { musicFilter(650, 3.4); tone(440, 0, 3, { to: 110, vol: 0.06, attack: 0.5 }); }]);   // the colour drains, the music muffles
+  CUES_BQ.push([ASK_T, () => { chime(79, 0, 0.12); chime(83, 0.25, 0.1); }]);
+  const CUES_UN = [                                                                          // seconds since the bouquet starts to come apart
+    [0, () => { whoosh(0.6, 5000, 1500, 0.1); tone(700, 0, 0.5, { to: 300, type: "triangle", vol: 0.06 }); }],
+    [1.1, () => whoosh(3.2, 600, 5000, 0.14)],
+    [1.6, () => { for (let k = 0; k < 12; k++) chime(PENT[(Math.random() * 7) | 0] + 12, k * 0.22, 0.05); }],
+    [6.6, () => swell([55, 59, 62, 66], 4.5, 0.06)]
+  ];
+  const CUES_TREE = [];                                                                      // seconds into the tree scene
+  for (let k = 0; k < 9; k++) CUES_TREE.push([0.3 + k * 0.42, step]);
+  CUES_TREE.push([4.3, thud], [5.6, step], [6.3, step], [6.7, step], [7.1, step], [8.6, () => blip(true)]);
+  for (let k = 0; k < 7; k++) CUES_TREE.push([11.1 + k * 0.42, step]);
+  CUES_TREE.push([14, () => blip(true, 0.12)], [15.4, () => chime(84, 0, 0.1)], [17.2, () => arp([79, 84, 88], 0, 0.1, 0.09)], [18.8, () => whoosh(1.2, 300, 3000, 0.12)]);
+  CUES_TREE.push([20.6, () => { tone(900, 0, 0.1, { to: 1300, type: "square", vol: 0.05 }); arp([72, 76, 79, 84, 88, 91, 96], 0.05, 0.09, 0.1); swell([60, 64, 67, 72], 3.5, 0.09); }]);
+  CUES_TREE.push([20.7, () => blip(true, 0.08)], [22.2, () => chime(88, 0, 0.1)]);
+  CUES_TREE.push([23.4, () => { chime(91, 0, 0.14); chime(96, 0.12, 0.12); tone(70, 0, 0.5, { to: 50, vol: 0.2 }); musicLevel(0.7, 2); }]);
+  for (let i = 0; i < "Thank you Marie, for lighting up my Christmas...".length; i++) CUES_TREE.push([25.2 + i / 24, tick]);
+  for (let i = 0; i < "Merry Christmas! and I love you...".length; i++) CUES_TREE.push([28.4 + i / 24, tick]);
+  CUES_TREE.push([31, () => arp([84, 88, 91, 96, 100], 0, 0.22, 0.08)]);
+  const mkSt = () => ({ last: -1e9, done: new Set() }), stBox = mkSt(), stBq = mkSt(), stUn = mkSt(), stTree = mkSt();
+  function runCues(list, x, st) {                           // fires cues the clock has just passed; ones it jumped past by more than 1.5 s stay silent
+    if (x < st.last - 0.3) st.done.clear();                 // the clock went backwards (replay / skip button): allow them again
+    st.last = x;
+    for (let i = 0; i < list.length; i++) {
+      if (st.done.has(i) || x < list[i][0]) continue;
+      st.done.add(i); if (AC && x - list[i][0] < 1.5) list[i][1]();
+    }
+  }
+  function soundTick(t) {                                   // called every frame from the loop
+    if (!AC) return;
+    runCues(CUES_BOX, OT, stBox);
+    if (clickAt) runCues(CUES_BQ, t, stBq);
+    if (UN > 0) { runCues(CUES_UN, t - UN, stUn); runCues(CUES_TREE, t - UN - 7, stTree); }
+    else if (stUn.last > -1e8) { stUn.done.clear(); stTree.done.clear(); stUn.last = stTree.last = -1e9; musicLevel(0.5, 1); }
+  }
+  const boxHint = document.getElementById("boxHint"), hint = document.getElementById("hint");
+  const HINT_OPEN = hint.textContent, ARIA_OPEN = cvs.getAttribute("aria-label");
+  hint.textContent = "Drag to spin it any way. Scroll or pinch to zoom.";
+  cvs.setAttribute("aria-label", "A wrapped Christmas present, slowly spinning. Tap it, or press Enter, to open it.");
+  boxHint.classList.remove("gone");
+  function openBox() {
+    if (clickAt) return;
+    audioInit();
+    clickAt = performance.now(); t0 = clickAt + OPEN_DELAY * 1000; lastInput = clickAt;
+    boxHint.classList.add("gone"); hint.textContent = HINT_OPEN; cvs.setAttribute("aria-label", ARIA_OPEN);
+  }
+  let tapDown = null;                                   // a tap (not a drag) on the box opens it
+  cvs.addEventListener("pointerdown", e => { tapDown = pts.size === 1 ? [e.clientX, e.clientY] : null; });
+  cvs.addEventListener("pointermove", e => { if (tapDown && Math.hypot(e.clientX - tapDown[0], e.clientY - tapDown[1]) > 10) tapDown = null; });
+  cvs.addEventListener("pointerup", () => { if (tapDown) { tapDown = null; openBox(); } });
+  cvs.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openBox(); } });
+  cvs.addEventListener("dblclick", () => { if (!clickAt || performance.now() - clickAt < BOX_END * 1000) return; t0 = performance.now(); uy = 0; ux = 0; zoom = 0; resetAsk(); });
+  // ---- replay: after the closing message, a button takes her back to the closed present ----
+  const replayBtn = document.getElementById("replay"), T_REPLAY = 31.8;   // seconds into the tree scene (its last message has finished typing by ~30)
+  function replayAll() {
+    resetAsk();                                       // clears timers, typed text, the question, UN, textGone, yesTime
+    clickAt = 0; OT = -1; t0 = performance.now(); lastInput = t0; uy = 0; ux = 0; zoom = 0;
+    cvs.style.opacity = "";
+    boxHint.classList.remove("gone");
+    hint.textContent = "Drag to spin it any way. Scroll or pinch to zoom.";
+    cvs.setAttribute("aria-label", "A wrapped Christmas present, slowly spinning. Tap it, or press Enter, to open it.");
+    if (AC) { musicFilter(18000, 1); musicLevel(0.5, 1); }
+    replayBtn.classList.remove("show");
+  }
+  replayBtn.addEventListener("click", replayAll);
   function loop(now) {
     requestAnimationFrame(loop);
     // full rate while anything is moving (intro, glow, colour return, touching); once the scene settles, ease off to save battery
-    const t = (now - t0) / 1000, settled = t > ASK_T + 2 && now - lastInput > 1500 && (!yesTime || now - yesTime > (YES_GLOW + 1) * 1000);
+    NOWS = now / 1000; OT = clickAt ? Math.max(0, (now - clickAt) / 1000) : -1;
+    BOXGL = OT > 0.4 && OT < 3.2 ? 0.85 * Math.sin(Math.PI * clamp((OT - 0.4) / 2.8)) : 0;
+    const t = clickAt ? (now - t0) / 1000 : -OPEN_DELAY, settled = t > ASK_T + 2 && now - lastInput > 1500 && (!yesTime || now - yesTime > (YES_GLOW + 1) * 1000) && !(UN > 0);
+    replayBtn.classList.toggle("show", UN > 0 && t - UN - 7 > T_REPLAY);
+    soundTick(t);
     if (now - last < (settled ? IDLE_MS : 32)) return;
     last = now;
-    render((now - t0) / 1000);
+    sceneBg.style.opacity = UN > 0 ? smooth(6.6, 8.6, t - UN).toFixed(3) : 0;
+    if (UN > 0) {
+      const u = t - UN;
+      if (u > 6.6) { cvs.style.opacity = smooth(6.6, 8.6, u).toFixed(3); sceneAscii(u - 7); return; }
+      cvs.style.opacity = (1 - smooth(3.6, 6.4, u)).toFixed(3);
+    }
+    render(t);
     paint();
   }
   requestAnimationFrame(loop);
